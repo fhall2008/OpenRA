@@ -1,7 +1,8 @@
 // OpenRA Xbox feasibility spike.
 // 1. Create an ANGLE (GLES -> D3D11) context on the UWP CoreWindow.
 // 2. Try to host CoreCLR (coreclr_initialize) from inside the app container and call managed code.
-// Screen colour: red = GL failed, blue = GL ok but .NET failed, green = .NET ran and returned 42.
+// Screen colour: red = GL failed, blue = GL ok but .NET failed, yellow = .NET ran but some stages failed, green = all stages passed.
+// Also writes managed-log.txt (per-stage results from the managed side) next to spike-log.txt.
 // A log is written to the app's LocalState\spike-log.txt (readable via Device Portal -> File explorer).
 
 #define GL_GLEXT_PROTOTYPES 1
@@ -47,13 +48,32 @@ static std::string Narrow(const std::wstring& w)
 	return s;
 }
 
+static bool IsManagedAssembly(const std::filesystem::path& p)
+{
+	std::ifstream f(p, std::ios::binary);
+	if (!f) return false;
+	IMAGE_DOS_HEADER dos{};
+	f.read((char*)&dos, sizeof(dos));
+	if (dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+	f.seekg(dos.e_lfanew);
+	DWORD sig = 0; f.read((char*)&sig, 4);
+	if (sig != IMAGE_NT_SIGNATURE) return false;
+	IMAGE_FILE_HEADER fh{}; f.read((char*)&fh, sizeof(fh));
+	WORD magic = 0; f.read((char*)&magic, 2);
+	f.seekg(-2, std::ios::cur);
+	if (magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+	IMAGE_OPTIONAL_HEADER64 oh{}; f.read((char*)&oh, sizeof(oh));
+	return oh.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
+		oh.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0;
+}
+
 // ---- CoreCLR hosting (coreclrhost.h signatures) ----
 typedef int (__stdcall *coreclr_initialize_ptr)(const char*, const char*, int, const char**, const char**, void**, unsigned int*);
 typedef int (__stdcall *coreclr_create_delegate_ptr)(void*, unsigned int, const char*, const char*, const char*, void**);
 typedef int (__stdcall *coreclr_shutdown_ptr)(void*, unsigned int);
 typedef int (__stdcall *managed_run_ptr)(void*, int);
 
-static bool TryHostDotnet(const std::filesystem::path& root)
+static int TryHostDotnet(const std::filesystem::path& root, const std::filesystem::path& managedLog)
 {
 	auto clrPath = root / L"coreclr.dll";
 	Log("Loading " + clrPath.string());
@@ -63,30 +83,26 @@ static bool TryHostDotnet(const std::filesystem::path& root)
 	{
 		Log("LoadLibraryExW failed, error " + std::to_string(GetLastError()));
 		clr = LoadPackagedLibrary(L"coreclr.dll", 0);
-		if (!clr) { Log("LoadPackagedLibrary failed, error " + std::to_string(GetLastError())); return false; }
+		if (!clr) { Log("LoadPackagedLibrary failed, error " + std::to_string(GetLastError())); return -1; }
 	}
 	Log("coreclr.dll loaded");
 
 	auto init = (coreclr_initialize_ptr)GetProcAddress(clr, "coreclr_initialize");
 	auto createDelegate = (coreclr_create_delegate_ptr)GetProcAddress(clr, "coreclr_create_delegate");
 	auto shutdown = (coreclr_shutdown_ptr)GetProcAddress(clr, "coreclr_shutdown");
-	if (!init || !createDelegate || !shutdown) { Log("coreclr exports missing"); return false; }
+	if (!init || !createDelegate || !shutdown) { Log("coreclr exports missing"); return -1; }
 
-	// Trusted platform assemblies = every managed dll in the package root.
+	// Trusted platform assemblies = every managed (CLR header present) dll in the package root.
 	std::string tpa;
 	for (auto& e : std::filesystem::directory_iterator(root))
 	{
 		auto ext = e.path().extension().wstring();
 		if (_wcsicmp(ext.c_str(), L".dll") != 0) continue;
-		auto name = e.path().filename().wstring();
-		if (_wcsnicmp(name.c_str(), L"System.", 7) == 0 || _wcsnicmp(name.c_str(), L"Microsoft.", 10) == 0
-			|| _wcsicmp(name.c_str(), L"mscorlib.dll") == 0 || _wcsicmp(name.c_str(), L"netstandard.dll") == 0
-			|| _wcsicmp(name.c_str(), L"Hello.dll") == 0 || _wcsicmp(name.c_str(), L"WindowsBase.dll") == 0)
-		{
-			if (!tpa.empty()) tpa += ";";
-			tpa += e.path().string();
-		}
+		if (!IsManagedAssembly(e.path())) continue;
+		if (!tpa.empty()) tpa += ";";
+		tpa += e.path().string();
 	}
+	Log("TPA size " + std::to_string(tpa.size()));
 
 	std::string rootStr = root.string();
 	const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES" };
@@ -97,16 +113,17 @@ static bool TryHostDotnet(const std::filesystem::path& root)
 	std::string exe = (root / L"spike.exe").string();
 	int hr = init(exe.c_str(), "OpenRASpike", 3, keys, vals, &host, &domain);
 	Log("coreclr_initialize hr=0x" + [&]{ std::ostringstream o; o << std::hex << hr; return o.str(); }());
-	if (hr < 0) return false;
+	if (hr < 0) return -1;
 
 	void* fn = nullptr;
 	hr = createDelegate(host, domain, "Hello", "Program", "Run", &fn);
 	Log("coreclr_create_delegate hr=0x" + [&]{ std::ostringstream o; o << std::hex << hr; return o.str(); }());
-	if (hr < 0 || !fn) return false;
+	if (hr < 0 || !fn) return -1;
 
-	int result = ((managed_run_ptr)fn)(nullptr, 0);
+	std::wstring wlog = managedLog.wstring();
+	int result = ((managed_run_ptr)fn)((void*)wlog.c_str(), (int)wlog.size());
 	Log("Managed Run returned " + std::to_string(result));
-	return result == 42;
+	return result;
 }
 
 // ---- App ----
@@ -172,7 +189,10 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 		try
 		{
 			auto root = std::filesystem::path(std::wstring(Windows::ApplicationModel::Package::Current().InstalledLocation().Path()));
-			if (TryHostDotnet(root)) { m_rgb[0] = 0.f; m_rgb[1] = 1.f; m_rgb[2] = 0.f; Log("RESULT: .NET OK"); }
+			auto local = std::filesystem::path(std::wstring(Windows::Storage::ApplicationData::Current().LocalFolder().Path()));
+			int r = TryHostDotnet(root, local / L"managed-log.txt");
+			if (r == 42) { m_rgb[0] = 0.f; m_rgb[1] = 1.f; m_rgb[2] = 0.f; Log("RESULT: ALL STAGES OK"); }
+			else if (r >= 10) { m_rgb[0] = 1.f; m_rgb[1] = 1.f; m_rgb[2] = 0.f; Log("RESULT: PARTIAL, failed stages = " + std::to_string(r - 10)); }
 			else Log("RESULT: .NET FAILED");
 		}
 		catch (...) { Log("RESULT: exception in .NET host"); }

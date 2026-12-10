@@ -2,6 +2,7 @@ name: Xbox UWP native libs
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [ 'claude/xbox-uwp-spike' ]
     paths: [ 'spike/natives/**', '.github/workflows/uwp-natives.yml' ]

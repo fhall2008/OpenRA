@@ -7,5 +7,11 @@
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <LangVersion>13</LangVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Real OpenRA assemblies; proves they load and run inside the UWP host. -->
+    <ProjectReference Include="..\..\OpenRA.Game\OpenRA.Game.csproj" />
+    <ProjectReference Include="..\..\OpenRA.Platforms.Default\OpenRA.Platforms.Default.csproj" />
+  </ItemGroup>
 </Project>
