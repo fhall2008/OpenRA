@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: windows-2022
+    env:
+      ANGLE_PACKAGE: ANGLE.WindowsStore.Nuget
     steps:
       - uses: actions/checkout@v4
 
@@ -20,10 +22,19 @@ jobs:
         run: dotnet publish spike/managed/Hello.csproj -c Release -o out/managed
         shell: pwsh
 
+      - name: Discover ANGLE packages on NuGet
+        shell: pwsh
+        run: |
+          foreach ($q in 'angle uwp','angle windowsstore','angle egl') {
+            "== $q"
+            (Invoke-RestMethod "https://azuresearch-usnc.nuget.org/query?q=$([uri]::EscapeDataString($q))&take=15").data |
+              ForEach-Object { "{0} {1} downloads={2}" -f $_.id, $_.version, $_.totalDownloads }
+          }
+
       - name: Get ANGLE for UWP (NuGet)
         shell: pwsh
         run: |
-          nuget install ANGLE.WindowsStore.Nuget -OutputDirectory out/nuget -NonInteractive
+          nuget install $env:ANGLE_PACKAGE -OutputDirectory out/nuget -NonInteractive
           Get-ChildItem out/nuget -Recurse -Include libEGL.*,libGLESv2.*,egl.h | Select-Object FullName
 
       - name: Locate ANGLE files
