@@ -1,0 +1,102 @@
+name: Xbox UWP native libs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'claude/xbox-uwp-spike' ]
+    paths: [ 'spike/natives/**', '.github/workflows/uwp-natives.yml' ]
+
+jobs:
+  natives:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: List native files shipped by OpenRA's NuGet packages
+        shell: pwsh
+        run: |
+          dotnet restore OpenRA.Platforms.Default/OpenRA.Platforms.Default.csproj
+          dotnet restore OpenRA.Game/OpenRA.Game.csproj
+          Get-ChildItem "$HOME/.nuget/packages" -Directory -Filter "openra-*" | ForEach-Object {
+            "== $($_.Name)"
+            Get-ChildItem $_.FullName -Recurse -File | Where-Object { $_.Extension -in '.dll','.so','.dylib' -and $_.FullName -match 'win|x64|native' } |
+              ForEach-Object { $_.FullName.Substring($HOME.Length) }
+          }
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          uwp: true
+
+      - name: Fetch sources
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch VER-2-13-3 https://gitlab.freedesktop.org/freetype/freetype.git out/src/freetype
+          git clone --depth 1 --branch 1.24.3 https://github.com/kcat/openal-soft.git out/src/openal
+          Invoke-WebRequest https://www.lua.org/ftp/lua-5.1.5.tar.gz -OutFile out/lua.tgz
+          New-Item -ItemType Directory out/src/lua -Force | Out-Null
+          tar -xzf out/lua.tgz -C out/src/lua --strip-components=1
+
+      - name: Build FreeType (freetype6.dll)
+        id: ft
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cmake -S out/src/freetype -B out/build/ft -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY `
+            -DBUILD_SHARED_LIBS=ON -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON `
+            -DCMAKE_C_FLAGS="/DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00" -DCMAKE_SHARED_LINKER_FLAGS="/APPCONTAINER WindowsApp.lib"
+          cmake --build out/build/ft
+          Get-ChildItem out/build/ft -Filter *.dll
+
+      - name: Build OpenAL Soft
+        id: al
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cmake -S out/src/openal -B out/build/al -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY `
+            -DLIBTYPE=SHARED -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_TESTS=OFF -DALSOFT_INSTALL=OFF -DALSOFT_UWP=ON `
+            -DALSOFT_BACKEND_WINMM=OFF -DALSOFT_BACKEND_DSOUND=OFF -DALSOFT_BACKEND_WAVE=ON `
+            -DCMAKE_C_FLAGS="/DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00" -DCMAKE_CXX_FLAGS="/DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /EHsc" `
+            -DCMAKE_SHARED_LINKER_FLAGS="/APPCONTAINER WindowsApp.lib"
+          cmake --build out/build/al
+          Get-ChildItem out/build/al -Filter *.dll
+
+      - name: Build Lua 5.1 (lua51.dll)
+        id: lua
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Push-Location out/src/lua/src
+          # UWP: no dynamic library loading, no system()
+          (Get-Content luaconf.h) -replace '#define LUA_DL_DLL','/* LUA_DL_DLL disabled for UWP */' | Set-Content luaconf.h
+          (Get-Content loslib.c) -replace 'return luaL_argerror\(L, 1, "invalid"\);','' -replace 'system\(cmd\)','-1' | Set-Content loslib.c
+          $srcs = Get-ChildItem *.c | Where-Object { $_.Name -notin 'lua.c','luac.c','print.c' }
+          cl /nologo /O2 /MD /LD /DLUA_BUILD_AS_DLL /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /D_CRT_SECURE_NO_WARNINGS $srcs.Name /Fe:lua51.dll /link /APPCONTAINER WindowsApp.lib
+          Pop-Location
+          Get-ChildItem out/src/lua/src -Filter lua51.dll
+
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out/natives -Force | Out-Null
+          Get-ChildItem out/build/ft -Filter *.dll | Copy-Item -Destination out/natives
+          Get-ChildItem out/build/al -Filter *.dll | Copy-Item -Destination out/natives
+          Get-ChildItem out/src/lua/src -Filter lua51.dll | Copy-Item -Destination out/natives
+          Get-ChildItem out/natives | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uwp-natives
+          path: out/natives
+
+      - name: Fail if any build failed
+        if: steps.ft.outcome == 'failure' || steps.al.outcome == 'failure' || steps.lua.outcome == 'failure'
+        shell: pwsh
+        run: |
+          "freetype=${{ steps.ft.outcome }} openal=${{ steps.al.outcome }} lua=${{ steps.lua.outcome }}"
+          exit 1
