@@ -1,0 +1,89 @@
+name: Xbox UWP spike
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'claude/xbox-uwp-spike' ]
+    paths: [ 'spike/**', '.github/workflows/uwp-spike.yml' ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish managed test library (self-contained win-x64)
+        run: dotnet publish spike/managed/Hello.csproj -c Release -o out/managed
+        shell: pwsh
+
+      - name: Get ANGLE for UWP (NuGet)
+        shell: pwsh
+        run: |
+          nuget install ANGLE.WindowsStore.Nuget -OutputDirectory out/nuget -NonInteractive
+          Get-ChildItem out/nuget -Recurse -Include libEGL.*,libGLESv2.*,egl.h | Select-Object FullName
+
+      - name: Locate ANGLE files
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem out/nuget -Recurse -Filter libEGL.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          $lib = Get-ChildItem out/nuget -Recurse -Filter libEGL.lib | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          $egl = Get-ChildItem out/nuget -Recurse -Filter egl.h | Select-Object -First 1
+          if (-not $dll -or -not $lib -or -not $egl) { throw "ANGLE files not found - inspect the listing above" }
+          "ANGLE_BIN=$($dll.DirectoryName)" >> $env:GITHUB_ENV
+          "ANGLE_LIB=$($lib.DirectoryName)" >> $env:GITHUB_ENV
+          "ANGLE_INCLUDE=$((Get-Item $egl.DirectoryName).Parent.FullName)" >> $env:GITHUB_ENV
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          uwp: true
+
+      - name: Build native UWP host
+        shell: pwsh
+        run: |
+          cmake -S spike/uwp -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DANGLE_INCLUDE="$env:ANGLE_INCLUDE" -DANGLE_LIB="$env:ANGLE_LIB"
+          cmake --build out/native
+
+      - name: Generate placeholder logos
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -ItemType Directory out/layout/Assets -Force | Out-Null
+          foreach ($a in @(@('StoreLogo',50),@('Square44x44Logo',44),@('Square150x150Logo',150))) {
+            $bmp = New-Object System.Drawing.Bitmap $a[1],$a[1]
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::DarkOrange)
+            $bmp.Save("out/layout/Assets/$($a[0]).png", [System.Drawing.Imaging.ImageFormat]::Png)
+          }
+
+      - name: Assemble package layout
+        shell: pwsh
+        run: |
+          Copy-Item out/managed/* out/layout -Recurse -Force
+          Copy-Item out/native/spike.exe out/layout
+          Copy-Item "$env:ANGLE_BIN/*.dll" out/layout
+          Copy-Item spike/uwp/Package.appxmanifest out/layout/AppxManifest.xml
+          (Get-ChildItem out/layout -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+
+      - name: Pack and sign (self-signed test certificate)
+        shell: pwsh
+        run: |
+          makeappx pack /d out/layout /p out/OpenRAXboxSpike.msix /nv
+          $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=OpenRASpike" -KeyUsage DigitalSignature `
+            -FriendlyName "OpenRA spike" -CertStoreLocation Cert:\CurrentUser\My `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3","2.5.29.19={text}")
+          $pwd = ConvertTo-SecureString -String "spike" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath out/spike.pfx -Password $pwd | Out-Null
+          Export-Certificate -Cert $cert -FilePath out/OpenRAXboxSpike.cer | Out-Null
+          signtool sign /fd SHA256 /a /f out/spike.pfx /p spike out/OpenRAXboxSpike.msix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenRAXboxSpike
+          path: |
+            out/OpenRAXboxSpike.msix
+            out/OpenRAXboxSpike.cer
