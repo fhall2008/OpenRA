@@ -1,0 +1,3 @@
+<Project>
+  <!-- Isolate the spike from the repo-wide build settings. -->
+</Project>

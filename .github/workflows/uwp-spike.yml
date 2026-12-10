@@ -65,6 +65,7 @@ jobs:
         run: |
           Copy-Item out/managed/* out/layout -Recurse -Force
           Copy-Item out/native/spike.exe out/layout
+          Remove-Item out/layout/Hello.exe -ErrorAction SilentlyContinue
           Copy-Item "$env:ANGLE_BIN/*.dll" out/layout
           Copy-Item spike/uwp/Package.appxmanifest out/layout/AppxManifest.xml
           (Get-ChildItem out/layout -Recurse -File | Measure-Object Length -Sum).Sum / 1MB

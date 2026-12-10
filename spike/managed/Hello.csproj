@@ -7,6 +7,5 @@
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <UseAppHost>false</UseAppHost>
   </PropertyGroup>
 </Project>
