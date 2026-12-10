@@ -33,6 +33,6 @@
 
   <Capabilities>
     <Capability Name="internetClient" />
-    <uap6:Capability Name="codeGeneration" />
+    <rescap:Capability Name="codeGeneration" />
   </Capabilities>
 </Package>
