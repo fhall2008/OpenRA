@@ -105,13 +105,15 @@ static int TryHostDotnet(const std::filesystem::path& root, const std::filesyste
 	Log("TPA size " + std::to_string(tpa.size()));
 
 	std::string rootStr = root.string();
-	const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES" };
-	const char* vals[] = { tpa.c_str(), rootStr.c_str(), rootStr.c_str() };
+	std::string baseDir = rootStr;
+	if (!baseDir.empty() && baseDir.back() != '\\') baseDir += '\\';
+	const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES", "APP_CONTEXT_BASE_DIRECTORY" };
+	const char* vals[] = { tpa.c_str(), rootStr.c_str(), rootStr.c_str(), baseDir.c_str() };
 
 	void* host = nullptr;
 	unsigned int domain = 0;
 	std::string exe = (root / L"spike.exe").string();
-	int hr = init(exe.c_str(), "OpenRASpike", 3, keys, vals, &host, &domain);
+	int hr = init(exe.c_str(), "OpenRASpike", 4, keys, vals, &host, &domain);
 	Log("coreclr_initialize hr=0x" + [&]{ std::ostringstream o; o << std::hex << hr; return o.str(); }());
 	if (hr < 0) return -1;
 
