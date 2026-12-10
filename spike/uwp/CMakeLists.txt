@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(OpenRAXboxSpike CXX)
 
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
 set(ANGLE_INCLUDE "" CACHE PATH "ANGLE include directory (contains EGL/ and GLES3/)")
 set(ANGLE_LIB "" CACHE PATH "ANGLE import library directory (UAP x64)")

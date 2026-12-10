@@ -93,9 +93,18 @@ jobs:
           Export-Certificate -Cert $cert -FilePath out/OpenRAXboxSpike.cer | Out-Null
           signtool sign /fd SHA256 /a /f out/spike.pfx /p spike out/OpenRAXboxSpike.msix
 
+      - name: Collect VCLibs framework package
+        shell: pwsh
+        run: |
+          $v = Get-ChildItem "C:\Program Files (x86)\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs" -Recurse -Filter "Microsoft.VCLibs.x64.14.00.appx" |
+            Where-Object { $_.FullName -notmatch 'Debug' } | Select-Object -First 1
+          if (-not $v) { throw "VCLibs appx not found" }
+          Copy-Item $v.FullName out/
+
       - uses: actions/upload-artifact@v4
         with:
           name: OpenRAXboxSpike
           path: |
             out/OpenRAXboxSpike.msix
             out/OpenRAXboxSpike.cer
+            out/Microsoft.VCLibs.x64.14.00.appx
