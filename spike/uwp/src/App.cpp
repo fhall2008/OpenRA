@@ -4,6 +4,9 @@
 // Screen colour: red = GL failed, blue = GL ok but .NET failed, green = .NET ran and returned 42.
 // A log is written to the app's LocalState\spike-log.txt (readable via Device Portal -> File explorer).
 
+#define GL_GLEXT_PROTOTYPES 1
+#define GL_GLES_PROTOTYPES 1
+#define EGL_EGLEXT_PROTOTYPES 0
 #include <windows.h>
 #include <unknwn.h>
 #include <winrt/Windows.ApplicationModel.h>
@@ -13,6 +16,7 @@
 #include <winrt/Windows.UI.Core.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <GLES3/gl3.h>
 #include <string>
 #include <vector>
