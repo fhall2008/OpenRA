@@ -58,6 +58,9 @@ jobs:
         env:
           LINK: /APPCONTAINER WindowsApp.lib
         run: |
+          # The CppWinRT .targets file is an MSBuild import; it must not reach the Ninja linker.
+          $f = 'out/src/openal/CMakeLists.txt'
+          (Get-Content $f) | Where-Object { $_ -notmatch 'Microsoft\.Windows\.CppWinRT\.targets\)' } | Set-Content $f
           cmake -S out/src/openal -B out/build/al -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DLIBTYPE=SHARED -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_TESTS=OFF -DALSOFT_INSTALL=OFF -DALSOFT_UWP=ON -DALSOFT_DLOPEN=OFF `
             -DALSOFT_BACKEND_WINMM=OFF -DALSOFT_BACKEND_DSOUND=OFF -DALSOFT_BACKEND_WAVE=ON `
