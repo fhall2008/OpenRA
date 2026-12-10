@@ -56,7 +56,7 @@ jobs:
       - name: Build native UWP host
         shell: pwsh
         run: |
-          cmake -S spike/uwp -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release `
+          cmake -S spike/uwp -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY `
             -DANGLE_INCLUDE="$env:ANGLE_INCLUDE" -DANGLE_LIB="$env:ANGLE_LIB"
           cmake --build out/native
 
