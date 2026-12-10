@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: windows-2022
     env:
-      ANGLE_PACKAGE: ANGLE.WindowsStore.Nuget
+      ANGLE_PACKAGE: ANGLE.WindowsStore
     steps:
       - uses: actions/checkout@v4
 
