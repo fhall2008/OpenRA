@@ -115,13 +115,15 @@ static int TryHostDotnet(const std::filesystem::path& root, const std::filesyste
 	std::string rootStr = root.string();
 	std::string baseDir = rootStr;
 	if (!baseDir.empty() && baseDir.back() != '\\') baseDir += '\\';
-	const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES", "APP_CONTEXT_BASE_DIRECTORY" };
-	const char* vals[] = { tpa.c_str(), rootStr.c_str(), rootStr.c_str(), baseDir.c_str() };
+	// No APP_PATHS: it would let the default context probe the package root and find
+	// OpenRA.Mods.*.dll, giving mod assemblies a second type identity.
+	const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "NATIVE_DLL_SEARCH_DIRECTORIES", "APP_CONTEXT_BASE_DIRECTORY" };
+	const char* vals[] = { tpa.c_str(), rootStr.c_str(), baseDir.c_str() };
 
 	void* host = nullptr;
 	unsigned int domain = 0;
 	std::string exe = (root / L"spike.exe").string();
-	int hr = init(exe.c_str(), "OpenRASpike", 4, keys, vals, &host, &domain);
+	int hr = init(exe.c_str(), "OpenRASpike", 3, keys, vals, &host, &domain);
 	Log("coreclr_initialize hr=0x" + [&]{ std::ostringstream o; o << std::hex << hr; return o.str(); }());
 	if (hr < 0) return -1;
 
