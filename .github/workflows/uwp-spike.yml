@@ -89,6 +89,11 @@ jobs:
           # Replace desktop natives shipped by OpenRA's NuGet packages with the UWP builds.
           Remove-Item out/layout/SDL2.dll,out/layout/soft_oal.dll,out/layout/freetype6.dll,out/layout/lua51.dll -ErrorAction SilentlyContinue
           Copy-Item out/uwp-natives/*.dll out/layout -Force
+          Copy-Item out/native/SDL2.dll out/layout -Force   # UWP SDL2 shim
+          # Game data OpenRA reads from its engine directory.
+          Copy-Item mods out/layout/mods -Recurse -Force
+          Copy-Item glsl out/layout/glsl -Recurse -Force
+          Copy-Item "global mix database.dat",VERSION,AUTHORS,COPYING out/layout -Force
           Copy-Item "$env:ANGLE_BIN/*.dll" out/layout -Force
           "Native DLLs in layout:"; Get-ChildItem out/layout -Filter *.dll | Where-Object { $_.Name -match 'soft_oal|freetype6|lua51|libEGL|libGLES|SDL2|OpenRA' } | Select-Object Name, Length
           Copy-Item spike/uwp/Package.appxmanifest out/layout/AppxManifest.xml

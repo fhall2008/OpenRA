@@ -101,4 +101,39 @@ public static class Program
 		try { log?.Dispose(); } catch { }
 		return failures == 0 ? 42 : 10 + failures;
 	}
+
+	// Stage 3: run the real game on the UWP UI thread. Called after Run(); blocks until the game exits.
+	public static int RunGame(IntPtr arg, int size)
+	{
+		var localState = Marshal.PtrToStringUni(arg, size);
+		var errPath = Path.Combine(localState, "game-error.txt");
+		void Fail(string what, Exception e)
+		{
+			try { File.AppendAllText(errPath, what + "\n" + e + "\n\n"); } catch { }
+		}
+
+		AppDomain.CurrentDomain.UnhandledException += (_, e) => Fail("UnhandledException", e.ExceptionObject as Exception);
+
+		try
+		{
+			File.WriteAllText(errPath, "RunGame started " + DateTime.Now + "\n");
+			var support = Path.Combine(localState, "OpenRA") + Path.DirectorySeparatorChar;
+			Directory.CreateDirectory(support);
+			OpenRA.Platform.OverrideSupportDir(support);
+
+			var settings = Path.Combine(support, "settings.yaml");
+			if (!File.Exists(settings))
+				File.WriteAllText(settings, "Graphics:\n\tMode: PseudoFullscreen\n\tDisableHardwareCursors: True\n");
+
+			Environment.CurrentDirectory = AppContext.BaseDirectory;
+			var status = OpenRA.Game.InitializeAndRun(new[] { "Game.Mod=ra" });
+			File.AppendAllText(errPath, "Game exited with " + status + "\n");
+			return (int)status;
+		}
+		catch (Exception e)
+		{
+			Fail("RunGame exception", e);
+			return -1;
+		}
+	}
 }

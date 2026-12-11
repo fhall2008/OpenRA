@@ -15,6 +15,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -72,6 +73,8 @@ typedef int (__stdcall *coreclr_initialize_ptr)(const char*, const char*, int, c
 typedef int (__stdcall *coreclr_create_delegate_ptr)(void*, unsigned int, const char*, const char*, const char*, void**);
 typedef int (__stdcall *coreclr_shutdown_ptr)(void*, unsigned int);
 typedef int (__stdcall *managed_run_ptr)(void*, int);
+static bool g_runGame = true;
+static void (*g_beforeGame)() = nullptr;
 
 static int TryHostDotnet(const std::filesystem::path& root, const std::filesystem::path& managedLog)
 {
@@ -125,10 +128,25 @@ static int TryHostDotnet(const std::filesystem::path& root, const std::filesyste
 	std::wstring wlog = managedLog.wstring();
 	int result = ((managed_run_ptr)fn)((void*)wlog.c_str(), (int)wlog.size());
 	Log("Managed Run returned " + std::to_string(result));
+
+	// Stage 3: hand the UI thread to OpenRA. Blocks until the game exits.
+	void* gameFn = nullptr;
+	hr = createDelegate(host, domain, "Hello", "Program", "RunGame", &gameFn);
+	if (hr >= 0 && gameFn && g_runGame)
+	{
+		std::wstring wdir = managedLog.parent_path().wstring();
+		Log("Starting OpenRA (RunGame)");
+		if (g_beforeGame) g_beforeGame();
+		int gr = ((managed_run_ptr)gameFn)((void*)wdir.c_str(), (int)wdir.size());
+		Log("RunGame returned " + std::to_string(gr));
+	}
+	else Log("RunGame not started (hr=" + std::to_string(hr) + ")");
 	return result;
 }
 
 // ---- App ----
+struct App;
+static App* g_app = nullptr;
 struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 {
 	CoreWindow m_window{ nullptr };
@@ -144,8 +162,12 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 	void Run()
 	{
 		m_window.Activate();
+		try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().SetDesiredBoundsMode(Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow); } catch (...) {}
 		InitGL();
+		g_app = this;
+		g_beforeGame = []() { if (g_app) g_app->TeardownGL(); };
 		RunDotnet();
+		if (m_display == EGL_NO_DISPLAY) InitGL(); // OpenRA exited: show the status colour again
 		auto dispatcher = m_window.Dispatcher();
 		while (true)
 		{
@@ -160,6 +182,18 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 		}
 	}
 	void SetWindow(CoreWindow const& w) { m_window = w; }
+
+	void TeardownGL()
+	{
+		// The SDL shim creates its own EGL display/surface on the CoreWindow, so release ours first.
+		if (m_display == EGL_NO_DISPLAY) return;
+		eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		if (m_surface != EGL_NO_SURFACE) eglDestroySurface(m_display, m_surface);
+		if (m_context != EGL_NO_CONTEXT) eglDestroyContext(m_display, m_context);
+		eglTerminate(m_display);
+		m_display = EGL_NO_DISPLAY; m_surface = EGL_NO_SURFACE; m_context = EGL_NO_CONTEXT;
+		Log("Host GL released for OpenRA");
+	}
 
 	void InitGL()
 	{
