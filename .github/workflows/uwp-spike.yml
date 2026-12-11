@@ -3,7 +3,7 @@ name: Xbox UWP spike
 on:
   workflow_dispatch:
   push:
-    branches: [ 'claude/xbox-uwp-spike' ]
+    branches: [ 'claude/xbox-uwp-spike', 'claude/xbox-uwp-thread' ]
     paths: [ 'spike/**', 'OpenRA.Game/**', 'OpenRA.Platforms.Default/**', '.github/workflows/uwp-spike.yml' ]
 
 jobs:
@@ -97,6 +97,9 @@ jobs:
           Copy-Item "$env:ANGLE_BIN/*.dll" out/layout -Force
           "Native DLLs in layout:"; Get-ChildItem out/layout -Filter *.dll | Where-Object { $_.Name -match 'soft_oal|freetype6|lua51|libEGL|libGLES|SDL2|OpenRA' } | Select-Object Name, Length
           Copy-Item spike/uwp/Package.appxmanifest out/layout/AppxManifest.xml
+          # Stamp the build so installs and logs can be told apart.
+          (Get-Content out/layout/AppxManifest.xml) -replace 'Version="0.0.1.0"', "Version=`"0.2.$($env:GITHUB_RUN_NUMBER).0`"" | Set-Content out/layout/AppxManifest.xml
+          "build=$env:GITHUB_RUN_NUMBER branch=$env:GITHUB_REF_NAME sha=$env:GITHUB_SHA" | Set-Content out/layout/build-info.txt
           (Get-ChildItem out/layout -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 
       - name: Pack and sign (self-signed test certificate)

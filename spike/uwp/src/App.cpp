@@ -25,6 +25,7 @@
 #include <fstream>
 #include <sstream>
 #include <filesystem>
+#include <thread>
 
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel::Core;
@@ -78,6 +79,7 @@ static void (*g_beforeGame)() = nullptr;
 
 static int TryHostDotnet(const std::filesystem::path& root, const std::filesystem::path& managedLog)
 {
+	{ std::ifstream bi(root / L"build-info.txt"); std::string line; if (bi && std::getline(bi, line)) Log("BUILD " + line); else Log("BUILD (no build-info.txt)"); }
 	auto clrPath = root / L"coreclr.dll";
 	Log("Loading " + clrPath.string());
 
@@ -136,7 +138,6 @@ static int TryHostDotnet(const std::filesystem::path& root, const std::filesyste
 	{
 		std::wstring wdir = managedLog.parent_path().wstring();
 		Log("Starting OpenRA (RunGame)");
-		if (g_beforeGame) g_beforeGame();
 		int gr = ((managed_run_ptr)gameFn)((void*)wdir.c_str(), (int)wdir.size());
 		Log("RunGame returned " + std::to_string(gr));
 	}
@@ -163,23 +164,30 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 	{
 		m_window.Activate();
 		try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().SetDesiredBoundsMode(Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow); } catch (...) {}
+
+		// Quick graphics self-test on the UI thread, then release the window for the SDL shim.
 		InitGL();
 		g_app = this;
-		g_beforeGame = []() { if (g_app) g_app->TeardownGL(); };
-		RunDotnet();
-		if (m_display == EGL_NO_DISPLAY) InitGL(); // OpenRA exited: show the status colour again
+		TeardownGL();
+
+		// Initialise the shim on this (UI) thread so it can own the window's events and surface.
+		auto root = std::filesystem::path(std::wstring(Windows::ApplicationModel::Package::Current().InstalledLocation().Path()));
+		HMODULE shim = LoadLibraryExW((root / L"SDL2.dll").c_str(), nullptr, 0);
+		auto shimInit = shim ? (void (__cdecl*)())GetProcAddress(shim, "OpenRA_ShimInit") : nullptr;
+		if (shimInit) shimInit(); else Log("OpenRA_ShimInit not found (SDL2.dll shim missing?)");
+
+		// The game runs on its own thread so this thread stays responsive and keeps pumping window events.
 		auto dispatcher = m_window.Dispatcher();
-		while (true)
+		g_runGame = true;
+		std::thread([this, dispatcher]
 		{
-			dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-			if (m_display != EGL_NO_DISPLAY)
-			{
-				glClearColor(m_rgb[0], m_rgb[1], m_rgb[2], 1.f);
-				glClear(GL_COLOR_BUFFER_BIT);
-				eglSwapBuffers(m_display, m_surface);
-			}
-			else Sleep(16);
-		}
+			init_apartment();
+			RunDotnet();
+			Log("Game thread finished");
+			dispatcher.RunAsync(CoreDispatcherPriority::Normal, [] { CoreApplication::Exit(); });
+		}).detach();
+
+		dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessUntilQuit);
 	}
 	void SetWindow(CoreWindow const& w) { m_window = w; }
 

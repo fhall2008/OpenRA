@@ -25,6 +25,7 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
+#include <condition_variable>
 #include <cmath>
 #include <cstdarg>
 #include <atomic>
@@ -131,6 +132,7 @@ namespace
 	uint32_t g_nextWindowId = 1;
 	Window* g_mainWindow = nullptr;
 	CoreWindow g_coreWindow{ nullptr };
+	CoreDispatcher g_dispatcher{ nullptr };
 
 	FILE* g_logf = nullptr;
 	std::mutex g_logLock;
@@ -156,6 +158,21 @@ namespace
 
 	uint32_t Now() { return (uint32_t)GetTickCount64(); }
 
+	// Run f on the UI thread and wait for it. The game runs on its own thread; anything that touches the
+	// CoreWindow (surface creation, title, cursor) has to be marshalled to the UI thread, which must keep pumping.
+	template <class F> void RunOnUi(F f)
+	{
+		if (!g_dispatcher || std::this_thread::get_id() == g_uiThread) { f(); return; }
+		std::mutex m; std::condition_variable cv; bool done = false;
+		g_dispatcher.RunAsync(CoreDispatcherPriority::Normal, [&]
+		{
+			try { f(); } catch (...) {}
+			std::lock_guard<std::mutex> l(m); done = true; cv.notify_all();
+		});
+		std::unique_lock<std::mutex> l(m);
+		cv.wait(l, [&] { return done; });
+	}
+
 	void Push(const SDL_Event& e)
 	{
 		std::lock_guard<std::mutex> l(g_lock);
@@ -176,7 +193,8 @@ namespace
 
 	void UpdateMetrics()
 	{
-		if (!g_coreWindow) return;
+		// CoreWindow / DisplayInformation may only be used on the UI thread; other threads use the cached values.
+		if (!g_coreWindow || std::this_thread::get_id() != g_uiThread) return;
 		try
 		{
 			float scale = 1.0f;
@@ -507,8 +525,10 @@ namespace
 
 	void PumpEvents()
 	{
-		if (std::this_thread::get_id() != g_uiThread || !g_coreWindow) return;
-		try { g_coreWindow.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent); } catch (...) {}
+		if (g_dispatcher && std::this_thread::get_id() == g_uiThread)
+		{
+			try { g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent); } catch (...) {}
+		}
 		PollGamepad();
 	}
 
@@ -581,6 +601,22 @@ static void StartDiagnostics()
 	}).detach();
 }
 
+// Called once by the host on the UI thread, before the game thread starts.
+SDL_EXPORT void SDLCALL OpenRA_ShimInit()
+{
+	g_uiThread = std::this_thread::get_id();
+	try
+	{
+		g_coreWindow = CoreWindow::GetForCurrentThread();
+		g_dispatcher = g_coreWindow.Dispatcher();
+		RegisterHandlers(g_coreWindow);
+		UpdateMetrics();
+		g_coreWindow.Activate();
+		Logf("OpenRA_ShimInit on UI thread %u: pixel=%dx%d scale=%.2f", (unsigned)GetCurrentThreadId(), g_pixelW, g_pixelH, g_scale);
+	}
+	catch (...) { Logf("OpenRA_ShimInit failed"); }
+}
+
 SDL_EXPORT int SDLCALL SDL_Init(uint32_t f) { StartDiagnostics(); Logf("SDL_Init flags=0x%x", f); return 0; }
 SDL_EXPORT void SDLCALL SDL_Quit() {}
 SDL_EXPORT const char* SDLCALL SDL_GetError() { return t_error.c_str(); }
@@ -639,24 +675,13 @@ SDL_EXPORT void* SDLCALL SDL_CreateWindow(const char* title, int, int, int w, in
 	if (!win->hidden)
 	{
 		win->real = true;
-		g_uiThread = std::this_thread::get_id();
-		try
-		{
-			g_coreWindow = CoreWindow::GetForCurrentThread();
-			if (g_coreWindow)
-			{
-				RegisterHandlers(g_coreWindow);
-				UpdateMetrics();
-				g_coreWindow.Activate();
-				if (title && *title)
-				{
-					try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().Title(to_hstring(std::string(title))); } catch (...) {}
-				}
-			}
-			else SetError("No CoreWindow on this thread");
-		}
-		catch (...) { SetError("Failed to get CoreWindow"); }
+		if (!g_coreWindow) SetError("Shim not initialised: OpenRA_ShimInit must run on the UI thread first");
 		Logf("Main window: coreWindow=%d pixel=%dx%d scale=%.2f", (int)(bool)g_coreWindow, g_pixelW, g_pixelH, g_scale);
+		if (title && *title)
+		{
+			std::string t(title);
+			RunOnUi([t] { try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().Title(to_hstring(t)); } catch (...) {} });
+		}
 		g_mainWindow = win;
 		PushWindowEvent(SDL_WINDOWEVENT_SHOWN);
 		PushWindowEvent(SDL_WINDOWEVENT_FOCUS_GAINED);
@@ -688,7 +713,8 @@ SDL_EXPORT void SDLCALL SDL_GetWindowSize(void* wp, int* w, int* h)
 
 SDL_EXPORT void SDLCALL SDL_SetWindowTitle(void*, const char* title)
 {
-	try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().Title(to_hstring(std::string(title ? title : ""))); } catch (...) {}
+	std::string t(title ? title : "");
+	RunOnUi([t] { try { Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().Title(to_hstring(t)); } catch (...) {} });
 }
 SDL_EXPORT void SDLCALL SDL_SetWindowBordered(void*, int) {}
 SDL_EXPORT int SDLCALL SDL_SetWindowFullscreen(void*, uint32_t) { return 0; }
@@ -722,7 +748,7 @@ static bool EnsureSurface(Window* win)
 	}
 	else
 	{
-		win->surface = eglCreateWindowSurface(g_dpy, win->config, (EGLNativeWindowType)get_abi(g_coreWindow), nullptr);
+		RunOnUi([&] { win->surface = eglCreateWindowSurface(g_dpy, win->config, (EGLNativeWindowType)get_abi(g_coreWindow), nullptr); });
 	}
 	if (win->surface == EGL_NO_SURFACE)
 	{
@@ -849,15 +875,18 @@ SDL_EXPORT int SDLCALL SDL_ShowCursor(int toggle)
 	if (toggle == 0 || toggle == 1)
 	{
 		g_cursorVisible = toggle == 1;
-		try
+		RunOnUi([]
 		{
-			if (g_coreWindow)
+			try
 			{
-				if (g_cursorVisible) g_coreWindow.PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
-				else g_coreWindow.PointerCursor(nullptr);
+				if (g_coreWindow)
+				{
+					if (g_cursorVisible) g_coreWindow.PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
+					else g_coreWindow.PointerCursor(nullptr);
+				}
 			}
-		}
-		catch (...) {}
+			catch (...) {}
+		});
 	}
 	return prev;
 }
