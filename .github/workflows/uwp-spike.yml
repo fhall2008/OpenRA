@@ -87,8 +87,11 @@ jobs:
           Copy-Item out/native/spike.exe out/layout
           Remove-Item out/layout/Hello.exe -ErrorAction SilentlyContinue
           # Replace desktop natives shipped by OpenRA's NuGet packages with the UWP builds.
-          Remove-Item out/layout/SDL2.dll,out/layout/soft_oal.dll,out/layout/freetype6.dll,out/layout/lua51.dll -ErrorAction SilentlyContinue
-          Copy-Item out/uwp-natives/*.dll out/layout -Force
+          # Keep OpenRA's own freetype6.dll: OpenRA reads FreeType structs by hard-coded 64-bit-long offsets, which
+          # our MSVC build (4-byte long) does not match. It needs vcruntime140.dll next to it.
+          Remove-Item out/layout/SDL2.dll,out/layout/soft_oal.dll,out/layout/lua51.dll -ErrorAction SilentlyContinue
+          Get-ChildItem out/uwp-natives/*.dll | Where-Object { $_.Name -ne 'freetype6.dll' } | Copy-Item -Destination out/layout -Force
+          Copy-Item "$env:WINDIR\System32\vcruntime140.dll" out/layout -Force
           Copy-Item out/native/SDL2.dll out/layout -Force   # UWP SDL2 shim
           # Game data OpenRA reads from its engine directory.
           Copy-Item mods out/layout/mods -Recurse -Force
