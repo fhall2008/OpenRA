@@ -63,10 +63,20 @@ static bool IsManagedAssembly(const std::filesystem::path& p)
 	IMAGE_FILE_HEADER fh{}; f.read((char*)&fh, sizeof(fh));
 	WORD magic = 0; f.read((char*)&magic, 2);
 	f.seekg(-2, std::ios::cur);
-	if (magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
-	IMAGE_OPTIONAL_HEADER64 oh{}; f.read((char*)&oh, sizeof(oh));
-	return oh.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
-		oh.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0;
+	// AnyCPU managed assemblies (OpenRA, Hello) are PE32; framework ones are PE32+.
+	if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+	{
+		IMAGE_OPTIONAL_HEADER64 oh{}; f.read((char*)&oh, sizeof(oh));
+		return oh.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
+			oh.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0;
+	}
+	if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+	{
+		IMAGE_OPTIONAL_HEADER32 oh{}; f.read((char*)&oh, sizeof(oh));
+		return oh.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
+			oh.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0;
+	}
+	return false;
 }
 
 // ---- CoreCLR hosting (coreclrhost.h signatures) ----
