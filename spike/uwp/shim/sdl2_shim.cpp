@@ -641,6 +641,27 @@ SDL_EXPORT void* SDLCALL SDL_GL_GetProcAddress(const char* name)
 	return p;
 }
 
+static bool EnsureSurface(Window* win)
+{
+	if (win->surface != EGL_NO_SURFACE) return true;
+	if (win->hidden || !g_coreWindow)
+	{
+		const EGLint pb[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+		win->surface = eglCreatePbufferSurface(g_dpy, win->config, pb);
+	}
+	else
+	{
+		win->surface = eglCreateWindowSurface(g_dpy, win->config, (EGLNativeWindowType)get_abi(g_coreWindow), nullptr);
+	}
+	if (win->surface == EGL_NO_SURFACE)
+	{
+		char b[96]; snprintf(b, sizeof(b), "EGL surface creation failed (eglError=0x%x, %s)", (unsigned)eglGetError(), win->hidden || !g_coreWindow ? "pbuffer" : "window");
+		SetError(b);
+		return false;
+	}
+	return true;
+}
+
 SDL_EXPORT void* SDLCALL SDL_GL_CreateContext(void* wp)
 {
 	auto win = (Window*)wp;
@@ -663,23 +684,11 @@ SDL_EXPORT void* SDLCALL SDL_GL_CreateContext(void* wp)
 	const EGLint ctxAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, Attr(SDL_GL_CONTEXT_MAJOR_VERSION, 3), EGL_NONE };
 	auto ctx = eglCreateContext(g_dpy, cfg, EGL_NO_CONTEXT, ctxAttribs);
 	if (ctx == EGL_NO_CONTEXT) { SetError("eglCreateContext failed"); return nullptr; }
-	return ctx;
-}
 
-static bool EnsureSurface(Window* win)
-{
-	if (win->surface != EGL_NO_SURFACE) return true;
-	if (win->hidden || !g_coreWindow)
-	{
-		const EGLint pb[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-		win->surface = eglCreatePbufferSurface(g_dpy, win->config, pb);
-	}
-	else
-	{
-		win->surface = eglCreateWindowSurface(g_dpy, win->config, (EGLNativeWindowType)get_abi(g_coreWindow), nullptr);
-	}
-	if (win->surface == EGL_NO_SURFACE) { SetError("EGL surface creation failed"); return false; }
-	return true;
+	// The window surface must be created here, on the UI thread: OpenRA creates its context on the main
+	// thread but binds it on a render thread, and ANGLE cannot create a CoreWindow surface from there.
+	if (!EnsureSurface(win)) { eglDestroyContext(g_dpy, ctx); return nullptr; }
+	return ctx;
 }
 
 SDL_EXPORT int SDLCALL SDL_GL_MakeCurrent(void* wp, void* ctx)
