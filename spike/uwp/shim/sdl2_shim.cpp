@@ -118,6 +118,7 @@ namespace
 	float g_scale = 1.0f;
 	int g_pixelW = 1920, g_pixelH = 1080;
 	bool g_cursorVisible = true;
+	std::atomic<unsigned> g_cPtrMove{0}, g_cPtrBtn{0}, g_cKey{0}, g_cChar{0}, g_cWheel{0}, g_cAct{0};
 
 	EGLDisplay g_dpy = EGL_NO_DISPLAY;
 
@@ -383,12 +384,14 @@ namespace
 		{
 			int ox = g_mx, oy = g_my;
 			OnPointer(a);
+			if (++g_cPtrMove <= 5) Logf("INPUT pointer move dev=%d pos=%d,%d", (int)a.CurrentPoint().PointerDevice().PointerDeviceType(), g_mx, g_my);
 			PushMotion(g_mx, g_my, g_mx - ox, g_my - oy);
 		});
 		w.PointerPressed([](auto&&, Windows::UI::Core::PointerEventArgs const& a)
 		{
 			OnPointer(a);
 			bool down; int b = ButtonFromKind(a.CurrentPoint().Properties().PointerUpdateKind(), &down);
+			if (++g_cPtrBtn <= 10) Logf("INPUT pointer pressed button=%d", b);
 			if (b) PushButton(b, true);
 			a.Handled(true);
 		});
@@ -410,6 +413,7 @@ namespace
 		});
 		w.KeyDown([](auto&&, KeyEventArgs const& a)
 		{
+			if (++g_cKey <= 20) Logf("INPUT key down vk=0x%x", (unsigned)a.VirtualKey());
 			OnKey(a.VirtualKey(), true, a.KeyStatus().WasKeyDown);
 			a.Handled(true);
 		});
@@ -420,6 +424,7 @@ namespace
 		});
 		w.CharacterReceived([](auto&&, CharacterReceivedEventArgs const& a)
 		{
+			if (++g_cChar <= 10) Logf("INPUT char 0x%x", (unsigned)a.KeyCode());
 			PushText(a.KeyCode());
 		});
 		w.SizeChanged([](auto&&, WindowSizeChangedEventArgs const&)
@@ -430,6 +435,7 @@ namespace
 		});
 		w.Activated([](auto&&, WindowActivatedEventArgs const& a)
 		{
+			Logf("INPUT activated state=%d", (int)a.WindowActivationState());
 			PushWindowEvent(a.WindowActivationState() == CoreWindowActivationState::Deactivated
 				? SDL_WINDOWEVENT_FOCUS_LOST : SDL_WINDOWEVENT_FOCUS_GAINED);
 		});
@@ -596,6 +602,11 @@ static void StartDiagnostics()
 					(int)Windows::System::MemoryManager::AppMemoryUsageLevel());
 			}
 			catch (...) { Logf("mem: query failed"); }
+			{
+				static unsigned last = 0;
+				unsigned tot = g_cPtrMove + g_cPtrBtn + g_cKey + g_cChar;
+				if (tot != last) { last = tot; Logf("input totals move=%u btn=%u key=%u char=%u", g_cPtrMove.load(), g_cPtrBtn.load(), g_cKey.load(), g_cChar.load()); }
+			}
 			Sleep(1000);
 		}
 	}).detach();
@@ -612,6 +623,14 @@ SDL_EXPORT void SDLCALL OpenRA_ShimInit()
 		RegisterHandlers(g_coreWindow);
 		UpdateMetrics();
 		g_coreWindow.Activate();
+		try
+		{
+			Logf("Input devices: keyboard=%d mouse=%d touch=%d",
+				(int)Windows::Devices::Input::KeyboardCapabilities().KeyboardPresent(),
+				(int)Windows::Devices::Input::MouseCapabilities().MousePresent(),
+				(int)Windows::Devices::Input::TouchCapabilities().TouchPresent());
+		}
+		catch (...) { Logf("Input capability query failed"); }
 		Logf("OpenRA_ShimInit on UI thread %u: pixel=%dx%d scale=%.2f", (unsigned)GetCurrentThreadId(), g_pixelW, g_pixelH, g_scale);
 	}
 	catch (...) { Logf("OpenRA_ShimInit failed"); }
@@ -882,7 +901,7 @@ SDL_EXPORT int SDLCALL SDL_ShowCursor(int toggle)
 				if (g_coreWindow)
 				{
 					if (g_cursorVisible) g_coreWindow.PointerCursor(CoreCursor(CoreCursorType::Arrow, 0));
-					else g_coreWindow.PointerCursor(nullptr);
+					/* never hide: Xbox may stop routing mouse input to a window without a cursor */
 				}
 			}
 			catch (...) {}
