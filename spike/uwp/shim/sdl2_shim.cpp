@@ -612,6 +612,53 @@ static void StartDiagnostics()
 	}).detach();
 }
 
+
+// Raw input probes (log only): independent of CoreWindow key/pointer events, to tell whether the OS exposes
+// keyboard/mouse input to this app at all.
+static void StartInputProbes()
+{
+	try
+	{
+		auto md = Windows::Devices::Input::MouseDevice::GetForCurrentView();
+		md.MouseMoved([](auto&&, Windows::Devices::Input::MouseEventArgs const& a)
+		{
+			static std::atomic<unsigned> n{ 0 };
+			if (++n <= 5) Logf("PROBE MouseDevice moved dx=%d dy=%d", (int)a.MouseDelta().X, (int)a.MouseDelta().Y);
+		});
+		Logf("PROBE MouseDevice registered");
+	}
+	catch (...) { Logf("PROBE MouseDevice unavailable"); }
+
+	std::thread([]
+	{
+		try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
+		static bool prev[256] = {};
+		unsigned logged = 0;
+		for (;;)
+		{
+			Sleep(50);
+			if (!g_coreWindow) continue;
+			RunOnUi([&]
+			{
+				try
+				{
+					for (int vk = 1; vk < 255; ++vk)
+					{
+						if (vk >= 0xC0 && vk <= 0xDA) continue; // skip gamepad virtual keys below
+						bool d = (g_coreWindow.GetAsyncKeyState((Windows::System::VirtualKey)vk) & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down;
+						if (d != prev[vk])
+						{
+							prev[vk] = d;
+							if (logged++ < 60) Logf("PROBE async key vk=0x%x down=%d", vk, (int)d);
+						}
+					}
+				}
+				catch (...) {}
+			});
+		}
+	}).detach();
+}
+
 // Called once by the host on the UI thread, before the game thread starts.
 SDL_EXPORT void SDLCALL OpenRA_ShimInit()
 {
@@ -623,6 +670,7 @@ SDL_EXPORT void SDLCALL OpenRA_ShimInit()
 		RegisterHandlers(g_coreWindow);
 		UpdateMetrics();
 		g_coreWindow.Activate();
+		StartInputProbes();
 		try
 		{
 			Logf("Input devices: keyboard=%d mouse=%d touch=%d",
