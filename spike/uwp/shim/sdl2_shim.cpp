@@ -558,7 +558,11 @@ static void StartDiagnostics()
 	static bool started = false;
 	if (started) return;
 	started = true;
-	AddVectoredExceptionHandler(1, CrashLogger);
+	typedef PVOID(WINAPI* AddVehFn)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+	HMODULE kb = LoadLibraryExW(L"kernelbase.dll", nullptr, 0);
+	auto addVeh = kb ? (AddVehFn)GetProcAddress(kb, "AddVectoredExceptionHandler") : nullptr;
+	if (addVeh) { addVeh(1, CrashLogger); Logf("Crash logger installed"); }
+	else Logf("Crash logger unavailable (AddVectoredExceptionHandler not reachable)");
 	std::thread([]
 	{
 		try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
