@@ -117,6 +117,23 @@ public static class Program
 		try
 		{
 			File.WriteAllText(errPath, "RunGame started " + DateTime.Now + "\n");
+			try
+			{
+				var cw = new StreamWriter(Path.Combine(localState, "console.txt"), false) { AutoFlush = true };
+				Console.SetOut(cw);
+				Console.SetError(cw);
+			}
+			catch { }
+			var hb = new System.Threading.Thread(() =>
+			{
+				var n = 0;
+				while (true)
+				{
+					try { File.WriteAllText(Path.Combine(localState, "heartbeat.txt"), "alive " + (++n) + " at " + DateTime.Now); } catch { }
+					System.Threading.Thread.Sleep(3000);
+				}
+			}) { IsBackground = true };
+			hb.Start();
 			var support = Path.Combine(localState, "OpenRA") + Path.DirectorySeparatorChar;
 			Directory.CreateDirectory(support);
 			OpenRA.Platform.OverrideSupportDir(support);

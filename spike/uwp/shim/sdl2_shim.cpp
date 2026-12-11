@@ -17,6 +17,7 @@
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Devices.Input.h>
@@ -25,6 +26,8 @@
 #include <GLES2/gl2.h>
 
 #include <cmath>
+#include <cstdarg>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -129,7 +132,27 @@ namespace
 	Window* g_mainWindow = nullptr;
 	CoreWindow g_coreWindow{ nullptr };
 
-	void SetError(const std::string& s) { t_error = s; }
+	FILE* g_logf = nullptr;
+	std::mutex g_logLock;
+	void Logf(const char* fmt, ...)
+	{
+		std::lock_guard<std::mutex> l(g_logLock);
+		if (!g_logf)
+		{
+			try
+			{
+				std::wstring p = std::wstring(Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str()) + L"\\shim-log.txt";
+				g_logf = _wfopen(p.c_str(), L"w");
+			}
+			catch (...) {}
+		}
+		if (!g_logf) return;
+		fprintf(g_logf, "[%llu] ", (unsigned long long)GetTickCount64());
+		va_list ap; va_start(ap, fmt); vfprintf(g_logf, fmt, ap); va_end(ap);
+		fputc('\n', g_logf); fflush(g_logf);
+	}
+
+	void SetError(const std::string& s) { t_error = s; Logf("SetError: %s", s.c_str()); }
 
 	uint32_t Now() { return (uint32_t)GetTickCount64(); }
 
@@ -512,7 +535,7 @@ namespace
 // ---------------------------------------------------------------------------------------------
 // Exports: general
 // ---------------------------------------------------------------------------------------------
-SDL_EXPORT int SDLCALL SDL_Init(uint32_t) { return 0; }
+SDL_EXPORT int SDLCALL SDL_Init(uint32_t f) { Logf("SDL_Init flags=0x%x", f); return 0; }
 SDL_EXPORT void SDLCALL SDL_Quit() {}
 SDL_EXPORT const char* SDLCALL SDL_GetError() { return t_error.c_str(); }
 SDL_EXPORT void SDLCALL SDL_ClearError() { t_error.clear(); }
@@ -565,6 +588,7 @@ SDL_EXPORT void* SDLCALL SDL_CreateWindow(const char* title, int, int, int w, in
 	auto win = new Window();
 	win->id = g_nextWindowId++;
 	win->hidden = (flags & SDL_WINDOW_HIDDEN) != 0;
+	Logf("SDL_CreateWindow id=%u hidden=%d flags=0x%x req=%dx%d", win->id, (int)win->hidden, flags, w, h);
 
 	if (!win->hidden)
 	{
@@ -586,6 +610,7 @@ SDL_EXPORT void* SDLCALL SDL_CreateWindow(const char* title, int, int, int w, in
 			else SetError("No CoreWindow on this thread");
 		}
 		catch (...) { SetError("Failed to get CoreWindow"); }
+		Logf("Main window: coreWindow=%d pixel=%dx%d scale=%.2f", (int)(bool)g_coreWindow, g_pixelW, g_pixelH, g_scale);
 		g_mainWindow = win;
 		PushWindowEvent(SDL_WINDOWEVENT_SHOWN);
 		PushWindowEvent(SDL_WINDOWEVENT_FOCUS_GAINED);
@@ -665,6 +690,7 @@ static bool EnsureSurface(Window* win)
 SDL_EXPORT void* SDLCALL SDL_GL_CreateContext(void* wp)
 {
 	auto win = (Window*)wp;
+	Logf("SDL_GL_CreateContext win=%p profile=%d major=%d", wp, Attr(SDL_GL_CONTEXT_PROFILE_MASK, 0), Attr(SDL_GL_CONTEXT_MAJOR_VERSION, 0));
 	if (!win) { SetError("null window"); return nullptr; }
 	if (Attr(SDL_GL_CONTEXT_PROFILE_MASK, 0) == SDL_GL_CONTEXT_PROFILE_CORE)
 	{
@@ -688,12 +714,14 @@ SDL_EXPORT void* SDLCALL SDL_GL_CreateContext(void* wp)
 	// The window surface must be created here, on the UI thread: OpenRA creates its context on the main
 	// thread but binds it on a render thread, and ANGLE cannot create a CoreWindow surface from there.
 	if (!EnsureSurface(win)) { eglDestroyContext(g_dpy, ctx); return nullptr; }
+	Logf("Context created ctx=%p surface=%p", (void*)ctx, (void*)win->surface);
 	return ctx;
 }
 
 SDL_EXPORT int SDLCALL SDL_GL_MakeCurrent(void* wp, void* ctx)
 {
 	auto win = (Window*)wp;
+	Logf("SDL_GL_MakeCurrent win=%p ctx=%p thread=%u", wp, ctx, (unsigned)GetCurrentThreadId());
 	if (!ctx || !win)
 		return eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) ? 0 : -1;
 	if (!EnsureSurface(win)) return -1;
@@ -711,7 +739,10 @@ SDL_EXPORT void SDLCALL SDL_GL_DeleteContext(void* ctx)
 SDL_EXPORT void SDLCALL SDL_GL_SwapWindow(void* wp)
 {
 	auto win = (Window*)wp;
-	if (win && win->surface != EGL_NO_SURFACE) eglSwapBuffers(g_dpy, win->surface);
+	static std::atomic<unsigned> frames{ 0 };
+	auto n = ++frames;
+	if (n <= 3 || n % 300 == 0) Logf("SwapWindow frame=%u", n);
+	if (win && win->surface != EGL_NO_SURFACE) { if (!eglSwapBuffers(g_dpy, win->surface)) Logf("eglSwapBuffers failed 0x%x", (unsigned)eglGetError()); }
 }
 
 SDL_EXPORT int SDLCALL SDL_GL_SetSwapInterval(int interval) { return eglSwapInterval(g_dpy, interval) ? 0 : -1; }
@@ -743,6 +774,9 @@ SDL_EXPORT int SDLCALL SDL_GL_ExtensionSupported(const char* ext)
 // ---------------------------------------------------------------------------------------------
 SDL_EXPORT int SDLCALL SDL_PollEvent(SDL_Event* out)
 {
+	static std::atomic<unsigned> polls{ 0 };
+	auto pn = ++polls;
+	if (pn == 1 || pn % 2000 == 0) Logf("SDL_PollEvent poll=%u uiThread=%d", pn, (int)(std::this_thread::get_id() == g_uiThread));
 	{
 		std::lock_guard<std::mutex> l(g_lock);
 		if (!g_events.empty() && out) { *out = g_events.front(); g_events.pop_front(); return 1; }
