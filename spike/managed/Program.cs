@@ -127,10 +127,19 @@ public static class Program
 			var hb = new System.Threading.Thread(() =>
 			{
 				var n = 0;
+				var path = Path.Combine(localState, "heartbeat.txt");
+				try { File.WriteAllText(path, ""); } catch { }
 				while (true)
 				{
-					try { File.WriteAllText(Path.Combine(localState, "heartbeat.txt"), "alive " + (++n) + " at " + DateTime.Now); } catch { }
-					System.Threading.Thread.Sleep(3000);
+					try
+					{
+						var gc = GC.GetGCMemoryInfo();
+						File.AppendAllText(path, "alive " + (++n) + " " + DateTime.Now.ToString("HH:mm:ss") +
+							" managed=" + (GC.GetTotalMemory(false) >> 20) + "MB workingSet=" + (Environment.WorkingSet >> 20) +
+							"MB heapCommitted=" + (gc.TotalCommittedBytes >> 20) + "MB gen2=" + GC.CollectionCount(2) + "\n");
+					}
+					catch { }
+					System.Threading.Thread.Sleep(2000);
 				}
 			}) { IsBackground = true };
 			hb.Start();

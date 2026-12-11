@@ -535,7 +535,49 @@ namespace
 // ---------------------------------------------------------------------------------------------
 // Exports: general
 // ---------------------------------------------------------------------------------------------
-SDL_EXPORT int SDLCALL SDL_Init(uint32_t f) { Logf("SDL_Init flags=0x%x", f); return 0; }
+static LONG CALLBACK CrashLogger(PEXCEPTION_POINTERS ep)
+{
+	auto code = ep->ExceptionRecord->ExceptionCode;
+	if (code == 0xC0000005 || code == 0xC00000FD || code == 0xC0000374 || code == 0xC0000409 || code == 0xC000001D || code == 0xC0000094)
+	{
+		void* addr = ep->ExceptionRecord->ExceptionAddress;
+		HMODULE mod = nullptr;
+		wchar_t name[260] = L"?";
+		if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)addr, &mod) && mod)
+			GetModuleFileNameW(mod, name, 260);
+		Logf("CRASH: code=0x%08x addr=%p module=%ls offset=0x%llx thread=%u info0=%llu info1=%llx", (unsigned)code, addr, name,
+			(unsigned long long)((uintptr_t)addr - (uintptr_t)mod), (unsigned)GetCurrentThreadId(),
+			(unsigned long long)(ep->ExceptionRecord->NumberParameters > 0 ? ep->ExceptionRecord->ExceptionInformation[0] : 0),
+			(unsigned long long)(ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[1] : 0));
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void StartDiagnostics()
+{
+	static bool started = false;
+	if (started) return;
+	started = true;
+	AddVectoredExceptionHandler(1, CrashLogger);
+	std::thread([]
+	{
+		try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
+		for (;;)
+		{
+			try
+			{
+				auto usage = Windows::System::MemoryManager::AppMemoryUsage();
+				auto limit = Windows::System::MemoryManager::AppMemoryUsageLimit();
+				Logf("mem usage=%llu MB limit=%llu MB level=%d", (unsigned long long)(usage >> 20), (unsigned long long)(limit >> 20),
+					(int)Windows::System::MemoryManager::AppMemoryUsageLevel());
+			}
+			catch (...) { Logf("mem: query failed"); }
+			Sleep(1000);
+		}
+	}).detach();
+}
+
+SDL_EXPORT int SDLCALL SDL_Init(uint32_t f) { StartDiagnostics(); Logf("SDL_Init flags=0x%x", f); return 0; }
 SDL_EXPORT void SDLCALL SDL_Quit() {}
 SDL_EXPORT const char* SDLCALL SDL_GetError() { return t_error.c_str(); }
 SDL_EXPORT void SDLCALL SDL_ClearError() { t_error.clear(); }
