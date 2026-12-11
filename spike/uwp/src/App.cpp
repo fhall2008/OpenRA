@@ -104,6 +104,9 @@ static int TryHostDotnet(const std::filesystem::path& root, const std::filesyste
 		auto ext = e.path().extension().wstring();
 		if (_wcsicmp(ext.c_str(), L".dll") != 0) continue;
 		if (!IsManagedAssembly(e.path())) continue;
+		// OpenRA loads mod assemblies itself in its own load context; having them in the
+		// default context too would create duplicate types (Mobile/Husk checks fail).
+		if (_wcsnicmp(e.path().filename().c_str(), L"OpenRA.Mods.", 12) == 0) continue;
 		if (!tpa.empty()) tpa += ";";
 		tpa += e.path().string();
 	}
