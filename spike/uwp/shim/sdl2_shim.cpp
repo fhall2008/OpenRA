@@ -6,6 +6,8 @@
 // called from the UI thread (the thread that owns the CoreWindow), and SDL_PollEvent from that same
 // thread so that it can pump the window's dispatcher.
 
+#define GL_GLEXT_PROTOTYPES 1
+#define GL_GLES_PROTOTYPES 1
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <unknwn.h>
@@ -22,6 +24,7 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
